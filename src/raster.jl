@@ -3,6 +3,41 @@ const EDGES = ((1, 2), (1, 3), (1, 4), (2, 3), (2, 4), (3, 4))
 "Tolerance, in grid spacings, by which index ranges are widened so that points on a boundary are always tested."
 const PAD = 1e-9
 
+###############################################################################
+# grid specification: (xs, ys, zs), each a scalar (slice), range or evenly spaced vector
+###############################################################################
+
+"A scalar becomes a one-point range; a range stays a range; an evenly spaced vector becomes a range."
+as_range(x::Real) = range(float(x), float(x); length = 1)
+as_range(r::AbstractRange) = r
+function as_range(v::AbstractVector{<:Real})
+    length(v) > 1 || return range(float(v[1]), float(v[1]); length = 1)
+    r = range(float(first(v)), float(last(v)); length = length(v))
+    maximum(abs, collect(r) .- v) <= 1e-9 * abs(step(r)) || throw(ArgumentError("grid coordinates must be evenly spaced"))
+    return r
+end
+
+"Split `grid = (xs, ys, zs)` into three ranges and a flag per axis telling whether it was given as a scalar."
+function grid_axes(grid)
+    length(grid) == 3 || throw(ArgumentError("grid must hold three coordinates (xs, ys, zs), got $(length(grid))"))
+    xs, ys, zs = grid
+    return as_range(xs), as_range(ys), as_range(zs), (xs isa Real, ys isa Real, zs isa Real)
+end
+
+"Drop the singleton axes among the first three axes of A that were given as scalars."
+function squeeze_axes(A, sc)
+    dims = Tuple(d for d in 1:3 if sc[d])
+    return isempty(dims) ? A : dropdims(A; dims)
+end
+maybe_squeeze(A::Nothing, sc, squeeze) = nothing
+maybe_squeeze(A, sc, squeeze) = squeeze ? squeeze_axes(A, sc) : A
+
+const GridSpec = Union{Tuple, AbstractVector}
+
+###############################################################################
+# geometry of the rasterisation
+###############################################################################
+
 "First and last index of the grid range r (spacing Δ) inside [lo, hi], widened by PAD spacings."
 @inline function index_range(lo, hi, r, Δ)
     i0 = ceil(Int, (lo - first(r)) / Δ - PAD) + 1
@@ -164,22 +199,10 @@ The periodic images to rasterise so that grids equal the point queries of the es
 default_images(est::PS_DTFE) = est.images
 
 """
-    rasterise(estimator, xs, ys, zs; threads = true)
-
-Density and number of streams on the regular grid xs × ys × zs, as arrays indexed `[ix, iy, iz]`, by rasterising the
-tetrahedra of the estimator. The grid may extend beyond the box. With `threads = true` the z-planes are split over the
-available threads. The result equals the point queries of the estimator at the grid points, bit for bit.
-"""
-function rasterise(est::PS_DTFE, xs::AbstractRange, ys::AbstractRange, zs::AbstractRange; kwargs...)
-    ρ, ns = zeros(length(xs), length(ys), length(zs)), zeros(Int, length(xs), length(ys), length(zs))
-    return rasterise!(ρ, ns, est, xs, ys, zs; kwargs...)
-end
-
-"""
     rasterise!(ρ, ns, estimator, xs, ys, zs; threads = true)
 
-Add the density and the number of streams of the estimator on the grid xs × ys × zs to the arrays `ρ[ix, iy, iz]` and
-`ns[ix, iy, iz]` (see `rasterise`), without allocating a grid. Either array may be `nothing` when it is not needed, and
+Add the density and the number of streams of the estimator on the grid xs × ys × zs (three ranges) to the arrays
+`ρ[ix, iy, iz]` and `ns[ix, iy, iz]`, without allocating a grid. Either array may be `nothing` when it is not needed, and
 the element types are free (e.g. `Float32` densities, `UInt16` stream counts).
 """
 function rasterise!(ρ, ns, est::PS_DTFE, xs::AbstractRange, ys::AbstractRange, zs::AbstractRange; threads = true,
@@ -244,20 +267,157 @@ function foreach_raster_tet(g, est::PS_DTFE, xs::AbstractRange, ys::AbstractRang
     return nothing
 end
 
-"""
-    density_grid(xs, ys, zs, estimator; threads = true)
-
-Density on the regular grid xs × ys × zs, as an array indexed `[ix, iy, iz]`; equal to
-`[density([x, y, z], estimator) for x in xs, y in ys, z in zs]`, but computed by rasterising the tetrahedra. """
-density_grid(xs::AbstractRange, ys::AbstractRange, zs::AbstractRange, est::PS_DTFE; kwargs...) = rasterise(est, xs, ys, zs; kwargs...)[1]
+###############################################################################
+# density and number of streams
+###############################################################################
 
 """
-    numberOfStreams_grid(xs, ys, zs, estimator; threads = true)
+    rasterise(grid, estimator; threads = true, squeeze = true, density_type = Float64, streams_type = Int)
 
-Number of streams on the regular grid xs × ys × zs, as an array indexed `[ix, iy, iz]`; equal to `[numberOfStreams([x, y, z], estimator) for x in xs, y in ys, z in zs]`.
+Density and number of streams on the grid `grid = (xs, ys, zs)`, as arrays indexed `[ix, iy, iz]`. Each entry is a range,
+an evenly spaced vector, or a scalar for a slice; scalar axes are dropped unless `squeeze = false`. Pass `nothing` as a
+type to skip an array.
 """
-numberOfStreams_grid(xs::AbstractRange, ys::AbstractRange, zs::AbstractRange, est::PS_DTFE; kwargs...) = rasterise(est, xs, ys, zs; kwargs...)[2]
+function rasterise(grid::GridSpec, est::PS_DTFE; threads = true, squeeze = true,
+                   density_type = Float64, streams_type = Int)
+    xs, ys, zs, sc = grid_axes(grid)
+    dims = (length(xs), length(ys), length(zs))
+    ρ  = density_type === nothing ? nothing : zeros(density_type, dims)
+    ns = streams_type === nothing ? nothing : zeros(streams_type, dims)
+    rasterise!(ρ, ns, est, xs, ys, zs; threads)       # rasterise! still takes three ranges
+    return maybe_squeeze(ρ, sc, squeeze), maybe_squeeze(ns, sc, squeeze)
+end
 
+"""
+    density_grid(grid, estimator; threads = true, squeeze = true, density_type = Float64)
+
+Density on the grid `(xs, ys, zs)`; equal to `[density([x, y, z], estimator) for x in xs, y in ys, z in zs]`.
+`density_grid((xval, ys, zs), est)` is an `(ny, nz)` matrix.
+"""
+density_grid(grid::GridSpec, est::PS_DTFE; kwargs...) = rasterise(grid, est; streams_type = nothing, kwargs...)[1]
+
+"""
+    numberOfStreams_grid(grid, estimator; threads = true, squeeze = true, streams_type = Int)
+
+Number of streams on the grid `(xs, ys, zs)`; equal to the point queries `numberOfStreams` at the grid points.
+"""
+numberOfStreams_grid(grid::GridSpec, est::PS_DTFE; kwargs...) = rasterise(grid, est; density_type = nothing, kwargs...)[2]
+
+
+
+
+
+
+
+"""
+    velocity_grid(grid, estimator; threads = true, squeeze = true)
+
+Velocity of every stream on the grid `(xs, ys, zs)` (ranges, evenly spaced vectors, or scalars for slices), as an array
+with the shape of the grid whose entry at each grid point is the `(n, 3)` matrix `velocity([x, y, z], estimator)`, up to
+the order of the streams; `zeros(0, 3)` where there is no stream. Scalar axes are dropped unless `squeeze = false`.
+"""
+function velocity_grid(grid::GridSpec, est::PS_DTFE; threads = true, squeeze = true)
+    isempty(est.velocities) && throw(ArgumentError("the estimator was constructed without velocities"))
+    xs, ys, zs, sc = grid_axes(grid)
+    dims = (length(xs), length(ys), length(zs))
+
+    # pass 1: number of streams at every grid point
+    ns = zeros(Int32, dims)
+    rasterise!(nothing, ns, est, xs, ys, zs; threads)
+
+    # allocate exactly one (n, 3) matrix per grid point
+    field = Array{Matrix{Float64}, 3}(undef, dims)
+    for I in eachindex(field)
+        field[I] = Matrix{Float64}(undef, ns[I], 3)
+    end
+    fill!(ns, 0)                                          # reused as the number of rows written so far
+
+    # pass 2: write the velocity of every stream into the next free row of its grid point
+    V, L = est.velocities, est.L
+    images = default_images(est)
+    foreach_raster_tet(est, xs, ys, zs; threads, images) do t, v, zr, o, E, B, coords, wrapped
+        @inbounds fv = ntuple(d -> (V[v[1], d], V[v[2], d], V[v[3], d], V[v[4], d]), 3)
+        raster_visit!(xs, ys, zs, zr, o, E, B, L, coords, wrapped; images) do ix, iy, iz, λ1, λ2, λ3
+            @inbounds begin
+                row = (ns[ix, iy, iz] += 1)
+                M = field[ix, iy, iz]
+                for d in 1:3
+                    f = fv[d]
+                    M[row, d] = f[1] + λ1 * (f[2] - f[1]) + λ2 * (f[3] - f[1]) + λ3 * (f[4] - f[1])
+                end
+            end
+        end
+    end
+    return maybe_squeeze(field, sc, squeeze)
+end
+
+"""
+    deformation_grid(f, T, grid, est; threads = true, squeeze = true)
+
+For every grid point, the vector (element type `T`) of `f(J)` over the streams, where `J` is the velocity gradient of the
+tetrahedron containing the point. Two passes: count the streams, then fill. Used by `divergence_grid`, `shear_grid`
+and `vorticity_grid`.
+"""
+function deformation_grid(f, ::Type{T}, grid::GridSpec, est::PS_DTFE; threads = true, squeeze = true) where {T}
+    isempty(est.velocities) && throw(ArgumentError("the estimator was constructed without velocities"))
+    xs, ys, zs, sc = grid_axes(grid)
+    dims = (length(xs), length(ys), length(zs))
+
+    ns = zeros(Int32, dims)                                # pass 1: streams per grid point
+    rasterise!(nothing, ns, est, xs, ys, zs; threads)
+
+    field = Array{Vector{T}, 3}(undef, dims)
+    for I in eachindex(field)
+        field[I] = Vector{T}(undef, ns[I])
+    end
+    fill!(ns, 0)
+
+    V, L = est.velocities, est.L                           # pass 2: constant per tetrahedron
+    images = default_images(est)
+    foreach_raster_tet(est, xs, ys, zs; threads, images) do t, v, zr, o, E, B, coords, wrapped
+        val = f(velocity_gradient(V, v, B))
+        raster_visit!(xs, ys, zs, zr, o, E, B, L, coords, wrapped; images) do ix, iy, iz, λ1, λ2, λ3
+            @inbounds begin
+                row = (ns[ix, iy, iz] += 1)
+                field[ix, iy, iz][row] = val
+            end
+        end
+    end
+    return maybe_squeeze(field, sc, squeeze)
+end
+
+"""
+    divergence_grid(grid, estimator; threads = true, squeeze = true)
+
+∇·v of every stream on the grid: an array with the shape of the grid whose entries are the vectors
+`divergence([x, y, z], estimator)`, up to the order of the streams.
+"""
+divergence_grid(grid::GridSpec, est::PS_DTFE; kwargs...) = deformation_grid(tr, Float64, grid, est; kwargs...)
+
+"""
+    shear_grid(grid, estimator; threads = true, squeeze = true)
+
+Shear tensor of every stream on the grid: entries are the vectors of 3×3 matrices `shear([x, y, z], estimator)`, up to
+the order of the streams.
+"""
+shear_grid(grid::GridSpec, est::PS_DTFE; kwargs...) =
+    deformation_grid(shear_tensor, SMatrix{3, 3, Float64, 9}, grid, est; kwargs...)
+
+"""
+    vorticity_grid(grid, estimator; threads = true, squeeze = true)
+
+Vorticity ω = ∇×v of every stream on the grid: entries are the vectors of 3-vectors `vorticity([x, y, z], estimator)`,
+up to the order of the streams.
+"""
+vorticity_grid(grid::GridSpec, est::PS_DTFE; kwargs...) =
+    deformation_grid(vorticity_vector, SVector{3, Float64}, grid, est; kwargs...)
+
+
+###############################################################################
+# per-stream fields: StreamVelocityGrid
+###############################################################################
+
+#=
 """
     StreamVelocityGrid
 
@@ -432,13 +592,20 @@ function check_filled(G::StreamVelocityGrid)
 end
 
 """
-    velocity_grid(xs, ys, zs, estimator; threads = true, velocity_type = Float64, deformation = false)
+    velocity_grid(grid, estimator; threads = true, velocity_type = Float64, deformation = false)
 
-Velocities of all streams on the regular grid xs × ys × zs, as a `StreamVelocityGrid` `G`: `G[ix, iy, iz]` equals `velocity([x, y, z], estimator)` at the grid point, up to the order of the streams. With `deformation = true` the divergence, shear and vorticity of every stream are stored too (see `stream_divergence`, `stream_shear`, `stream_vorticity`, `stream_average`). Computed by rasterising the tetrahedra twice, to count the streams of every grid point and to fill in their values. The grid takes 12 bytes per grid point and `4 sizeof(velocity_type)` bytes per stream, `14 sizeof(velocity_type)` with `deformation`.
+Velocities of all streams on the grid `(xs, ys, zs)`, as a `StreamVelocityGrid` `G`: `G[ix, iy, iz]` equals
+`velocity([x, y, z], estimator)`, up to the order of the streams. With `deformation = true` the divergence, shear and
+vorticity of every stream are stored too (see `stream_divergence`, `stream_shear`, `stream_vorticity`,
+`stream_average`). The axes of a `StreamVelocityGrid` are never dropped: a scalar coordinate gives a single plane (use
+`dropdims` on results of `stream_average`). The tetrahedra are rasterised twice, to count the streams and to fill them
+in. The grid takes 12 bytes per grid point and `4 sizeof(velocity_type)` bytes per stream, `14 sizeof(velocity_type)`
+with `deformation`.
 """
-function velocity_grid(xs::AbstractRange, ys::AbstractRange, zs::AbstractRange, est::PS_DTFE; threads = true,
+function velocity_grid(grid::GridSpec, est::PS_DTFE; threads = true,
                        velocity_type::Type{<:AbstractFloat} = Float64, deformation::Bool = false)
     isempty(est.velocities) && throw(ArgumentError("the estimator was constructed without velocities"))
+    xs, ys, zs, _ = grid_axes(grid)
     ns = zeros(Int32, length(xs), length(ys), length(zs))
     rasterise!(nothing, ns, est, xs, ys, zs; threads)
     G = StreamVelocityGrid(xs, ys, zs, ns, velocity_type; deformation)
@@ -446,106 +613,168 @@ function velocity_grid(xs::AbstractRange, ys::AbstractRange, zs::AbstractRange, 
 end
 
 """
-    bucket_by_slab(extent, n, zs, parts, L)
+    divergence_grid(grid, estimator; kwargs...)
+    shear_grid(grid, estimator; kwargs...)
+    vorticity_grid(grid, estimator; kwargs...)
 
-The items 1:n whose z-extent `extent(i)` (a tuple `(zlo, zhi)`, or `nothing` to skip the item) has a periodic image
-overlapping the z-planes `zs[zr]` of each part `zr` in `parts`: one list per part, in increasing order. Every item is
-tested once, in parallel, so that the threads of a rasterisation need not each scan all items.
+Per-stream ∇·v, shear tensor and vorticity on the grid, as a `StreamVelocityGrid` with `deformation = true`; read them
+with `stream_divergence(G, ix, iy, iz)`, `stream_shear(G, ix, iy, iz)` and `stream_vorticity(G, ix, iy, iz)`, the same
+streams and order as `divergence`, `shear` and `vorticity` at a point. All three return the same object, so construct it
+once with `velocity_grid(grid, est; deformation = true)` if you want more than one.
 """
-function bucket_by_slab(extent, n, zs, parts, L)
-    I = n <= typemax(UInt32) ? UInt32 : UInt64
-    ranges = chunks(n, 8 * Threads.nthreads())
-    lists = [[I[] for _ in parts] for _ in ranges]
-    Threads.@threads for c in eachindex(ranges)
-        @inbounds for i in ranges[c]
-            e = extent(i)
-            e === nothing && continue
-            for (b, zr) in enumerate(parts)
-                overlaps(e[1], e[2], zs, zr, L) && push!(lists[c][b], i)
+divergence_grid(grid::GridSpec, est::PS_DTFE; kwargs...) = velocity_grid(grid, est; kwargs..., deformation = true)
+shear_grid(grid::GridSpec, est::PS_DTFE; kwargs...)      = velocity_grid(grid, est; kwargs..., deformation = true)
+vorticity_grid(grid::GridSpec, est::PS_DTFE; kwargs...)  = velocity_grid(grid, est; kwargs..., deformation = true)
+=#
+
+
+
+"""
+    weighted_grid!(num, ρsum, tetdata, value, est, xs, ys, zs; threads = true)
+
+Add Σρ f and Σρ of the streams of the estimator at the grid points (three ranges) to `num` and `ρsum`, without normalising.
+"""
+function weighted_grid!(num, ρsum, tetdata, value, est::PS_DTFE, xs, ys, zs; threads = true)
+    isempty(est.velocities) && throw(ArgumentError("the estimator was constructed without velocities"))
+    ρ, V, L = est.rho, est.velocities, est.L
+    images = default_images(est)
+    foreach_raster_tet(est, xs, ys, zs; threads, images) do t, v, zr, o, E, B, coords, wrapped
+        @inbounds fρ = (ρ[v[1]], ρ[v[2]], ρ[v[3]], ρ[v[4]])
+        data = tetdata(V, v, B)
+        raster_visit!(xs, ys, zs, zr, o, E, B, L, coords, wrapped; images) do ix, iy, iz, λ1, λ2, λ3
+            @inbounds begin
+                ρp = fρ[1] + λ1 * (fρ[2] - fρ[1]) + λ2 * (fρ[3] - fρ[1]) + λ3 * (fρ[4] - fρ[1])
+                ρsum[ix, iy, iz] += ρp
+                num[ix, iy, iz] = num[ix, iy, iz] + ρp * value(data, λ1, λ2, λ3)
             end
         end
     end
-    buckets = Vector{Vector{I}}(undef, length(parts))
-    for b in eachindex(parts)
-        buckets[b] = reduce(vcat, (l[b] for l in lists); init = I[])
-        foreach(l -> empty!(l[b]), lists)                    # release the partial lists
-    end
-    return buckets
+    return nothing
 end
 
+function weighted_grid(tetdata, value, zero_val, grid::GridSpec, est::PS_DTFE; threads = true, squeeze = true)
+    xs, ys, zs, sc = grid_axes(grid)
+    dims = (length(xs), length(ys), length(zs))
+    num, ρsum = fill(zero_val, dims), zeros(Float64, dims)
+    weighted_grid!(num, ρsum, tetdata, value, est, xs, ys, zs; threads)
+    return maybe_squeeze(num ./ ρsum, sc, squeeze)          # 0/0 = NaN where there is no stream
+end
+
+
+# velocity: linear in the tetrahedron, so keep the corner velocities and interpolate at every point
+@inline corner_velocities(V, v, B) =
+    @inbounds ntuple(a -> SVector(V[v[a], 1], V[v[a], 2], V[v[a], 3]), 4)
+@inline interpolate_velocity(c, λ1, λ2, λ3) = c[1] + λ1 * (c[2] - c[1]) + λ2 * (c[3] - c[1]) + λ3 * (c[4] - c[1])
+
+# deformation: constant in the tetrahedron
+@inline constant_data(f) = (V, v, B) -> f(velocity_gradient(V, v, B))
+@inline constant_value(data, λ1, λ2, λ3) = data
+
 """
-    ps_dtfe_grid(coords_q, coords_x, m, sim_box, xs, ys, zs; tessellation = :kuhn, vertex_density = :mass, pad, jitter, threads = true)
+    velocitySum_grid(grid, estimator; threads = true, squeeze = true)
 
-Density and number of streams on the regular grid xs × ys × zs directly from the particles, without constructing an estimator: the tetrahedra are unwrapped and rasterised one at a time. For the Kuhn split they are generated from the lattice on the fly, so the memory needed is that of the particles and the grid; for the Delaunay tessellation only its `(T, 4)` connectivity is kept. Equal to `density_grid` and `numberOfStreams_grid` of the estimator `PS_DTFE_periodic(coords_q, coords_x, m, sim_box; tessellation, vertex_density, pad)`. Use this for simulations whose estimator does not fit in memory.
+Density-weighted mean velocity of the streams on the grid `(xs, ys, zs)`: an array with the shape of the grid whose entries
+are `SVector{3}` (the row of `velocitySum([x, y, z], estimator)`), NaN where there is no stream. Scalar axes are dropped
+unless `squeeze = false`.
 """
-function ps_dtfe_grid(coords_q::AbstractMatrix, coords_x::AbstractMatrix, m, sim_box::SimBox,
-                      xs::AbstractRange, ys::AbstractRange, zs::AbstractRange;
-                      tessellation::Symbol = :kuhn, vertex_density::Symbol = :mass, pad = nothing, jitter = 1e-5, threads = true,
-                      slabs = nothing)
-    all(valid_range, (xs, ys, zs)) || throw(ArgumentError("the grid ranges must be increasing"))
-    L, N = sim_box.L, sim_box.Ni
-    x = Matrix{Float64}(coords_x)
-    ρ, ns = zeros(length(xs), length(ys), length(zs)), zeros(Int, length(xs), length(ys), length(zs))
-    coords = (collect(xs), collect(ys), collect(zs))
-    wrapped = map(c -> mod.(c, L), coords)
-    parts = threads ? chunks(length(zs)) : [1:length(zs)]
+velocitySum_grid(grid::GridSpec, est::PS_DTFE; kwargs...) =
+    weighted_grid(corner_velocities, interpolate_velocity, zero(SVector{3, Float64}), grid, est; kwargs...)
 
-    "Rasterise the tetrahedron with corners v, if it reaches the planes zr."
-    @inline function add!(v, rho, zr)
-        o = first_corner(x, v[1], L)
-        E = tet_edges(x, v..., L)
-        zlo, zhi = o[3] + min(0, E[3, 1], E[3, 2], E[3, 3]), o[3] + max(0, E[3, 1], E[3, 2], E[3, 3])
-        overlaps(zlo, zhi, zs, zr, L) || return
-        D, B = edge_inverse(E)
-        D == 0 && return
-        @inbounds raster_tetrahedron!(ρ, ns, xs, ys, zs, zr, o, E, B, (rho[v[1]], rho[v[2]], rho[v[3]], rho[v[4]]), L, coords, wrapped)
-    end
+"""
+    divergenceSum_grid(grid, estimator; ...)
 
-    if tessellation == :kuhn
-        site = lattice_sites(coords_q, sim_box)
-        check_masses(m, N^3)
-        # every Kuhn star has Lagrangian volume 4h³, so :lagrangian is ρ̄ 4h³ / V(W), i.e. :mass with the mass ρ̄ h³
-        vertex_density in (:mass, :lagrangian) || throw(ArgumentError("vertex_density must be :mass or :lagrangian"))
-        ρ̄ = (m isa Number ? m * N^3 : sum(m)) / L^3
-        rho = lattice_density(x, site, vertex_density == :mass ? m : ρ̄ * (L / N)^3, L)
-        # the six Kuhn tetrahedra of a cube share its first corner, and lie within the z-extent of its eight corners
-        cube(c) = ((c - 1) % N + 1, ((c - 1) ÷ N) % N + 1, (c - 1) ÷ N^2 + 1)
-        function cube_extent(c)
-            i, j, k = cube(c)
+Density-weighted mean ∇·v on the grid, as `divergenceSum`: a `Float64` array with the shape of the grid.
+"""
+divergenceSum_grid(grid::GridSpec, est::PS_DTFE; kwargs...) =
+    weighted_grid(constant_data(tr), constant_value, 0.0, grid, est; kwargs...)
+
+"""
+    shearSum_grid(grid, estimator; ...)
+
+Density-weighted mean shear tensor on the grid, as `shearSum`: an array of 3×3 `SMatrix` with the shape of the grid.
+"""
+shearSum_grid(grid::GridSpec, est::PS_DTFE; kwargs...) =
+    weighted_grid(constant_data(shear_tensor), constant_value, zero(SMatrix{3, 3, Float64, 9}), grid, est; kwargs...)
+
+"""
+    vorticitySum_grid(grid, estimator; ...)
+
+Density-weighted mean vorticity on the grid, as `vorticitySum`: an array of `SVector{3}` with the shape of the grid.
+"""
+vorticitySum_grid(grid::GridSpec, est::PS_DTFE; kwargs...) =
+    weighted_grid(constant_data(vorticity_vector), constant_value, zero(SVector{3, Float64}), grid, est; kwargs...)
+
+
+###############################################################################
+# density-weighted means over the streams: velocitySum, divergenceSum, shearSum, vorticitySum
+###############################################################################
+
+#=
+ncomponents(::Val{:velocity}) = 3
+ncomponents(::Val{:divergence}) = 1
+ncomponents(::Val{:shear}) = 6                 # xx yy zz xy xz yz
+ncomponents(::Val{:vorticity}) = 3
+
+# per-tetrahedron data: the corner velocities (interpolated at every point), or the constant deformation
+@inline tet_components(::Val{:velocity}, V, v, B) =
+    @inbounds ntuple(d -> (V[v[1], d], V[v[2], d], V[v[3], d], V[v[4], d]), 3)
+@inline tet_components(::Val{:divergence}, V, v, B) = (tr(velocity_gradient(V, v, B)),)
+@inline tet_components(::Val{:vorticity}, V, v, B) = Tuple(vorticity_vector(velocity_gradient(V, v, B)))
+@inline function tet_components(::Val{:shear}, V, v, B)
+    σ = shear_tensor(velocity_gradient(V, v, B))
+    return (σ[1, 1], σ[2, 2], σ[3, 3], σ[1, 2], σ[1, 3], σ[2, 3])
+end
+
+@inline component(::Val{:velocity}, cst, c, λ1, λ2, λ3) =
+    (f = cst[c]; f[1] + λ1 * (f[2] - f[1]) + λ2 * (f[3] - f[1]) + λ3 * (f[4] - f[1]))
+@inline component(::Val, cst, c, λ1, λ2, λ3) = cst[c]
+
+"Σρ f / Σρ on the grid for `kind` (a `Val`), as an `(nx, ny, nz, k)` array, `NaN` where there is no stream."
+function weighted_grid(kind::Val, est::PS_DTFE, xs, ys, zs; threads = true, accumulate_type::Type{<:AbstractFloat} = Float64)
+    isempty(est.velocities) && throw(ArgumentError("the estimator was constructed without velocities"))
+    k = ncomponents(kind)
+    dims = (length(xs), length(ys), length(zs))
+    num, ρsum = zeros(accumulate_type, dims..., k), zeros(accumulate_type, dims)
+    ρ, V, L = est.rho, est.velocities, est.L
+    images = default_images(est)
+    foreach_raster_tet(est, xs, ys, zs; threads, images) do t, v, zr, o, E, B, coords, wrapped
+        @inbounds fρ = (ρ[v[1]], ρ[v[2]], ρ[v[3]], ρ[v[4]])
+        cst = tet_components(kind, V, v, B)
+        raster_visit!(xs, ys, zs, zr, o, E, B, L, coords, wrapped; images) do ix, iy, iz, λ1, λ2, λ3
             @inbounds begin
-                z0 = x[site[i, j, k], 3]
-                o3 = z0 - fld(z0, L) * L
-                lo = hi = 0.0
-                for cz in 0:1, cy in 0:1, cx in 0:1
-                    dz = unwrap_s(x[site[mod1(i + cx, N), mod1(j + cy, N), mod1(k + cz, N)], 3] - z0, L)
-                    lo, hi = min(lo, dz), max(hi, dz)
+                ρp = fρ[1] + λ1 * (fρ[2] - fρ[1]) + λ2 * (fρ[3] - fρ[1]) + λ3 * (fρ[4] - fρ[1])
+                ρsum[ix, iy, iz] += ρp
+                for c in 1:k
+                    num[ix, iy, iz, c] += ρp * component(kind, cst, c, λ1, λ2, λ3)
                 end
             end
-            return (o3 + lo, o3 + hi)
-        end
-        buckets = bucket_by_slab(cube_extent, N^3, zs, parts, L)
-        Threads.@threads for b in eachindex(parts)
-            zr = parts[b]
-            @inbounds for c in buckets[b], path in KUHN_PATHS
-                i, j, k = cube(c)
-                add!(kuhn_tetrahedron(site, i, j, k, path), rho, zr)
-            end
-        end
-    else
-        tets, VL = tessellate(coords_q, sim_box, tessellation; pad, jitter, slabs)
-        rho = vertex_densities_periodic(x, tets, VL, m, L, vertex_density)
-        function tet_extent(t)
-            @inbounds v = (tets[t, 1], tets[t, 2], tets[t, 3], tets[t, 4])
-            o, E = first_corner(x, v[1], L), tet_edges(x, v..., L)
-            return (o[3] + min(0, E[3, 1], E[3, 2], E[3, 3]), o[3] + max(0, E[3, 1], E[3, 2], E[3, 3]))
-        end
-        buckets = bucket_by_slab(tet_extent, size(tets, 1), zs, parts, L)
-        Threads.@threads for b in eachindex(parts)
-            zr = parts[b]
-            @inbounds for t in buckets[b]
-                add!((tets[t, 1], tets[t, 2], tets[t, 3], tets[t, 4]), rho, zr)
-            end
         end
     end
-    return ρ, ns
+    return num ./ ρsum                                     # 0/0 = NaN where no stream
 end
+
+function weighted_grid(kind::Symbol, grid::GridSpec, est::PS_DTFE; squeeze = true, kwargs...)
+    kind in (:velocity, :divergence, :shear, :vorticity) || throw(ArgumentError("unknown field :$kind"))
+    xs, ys, zs, sc = grid_axes(grid)
+    out = weighted_grid(Val(kind), est, xs, ys, zs; kwargs...)
+    kind == :divergence && (out = dropdims(out; dims = 4))
+    return squeeze ? squeeze_axes(out, sc) : out
+end
+
+"""
+    velocitySum_grid(grid, estimator; threads = true, squeeze = true)
+    divergenceSum_grid(grid, estimator; ...)
+    shearSum_grid(grid, estimator; ...)
+    vorticitySum_grid(grid, estimator; ...)
+
+Density-weighted mean over the streams, Σρf/Σρ, on the grid `(xs, ys, zs)`, as `velocitySum`, `divergenceSum`, `shearSum`
+and `vorticitySum` at the grid points, `NaN` where there is no stream. Accumulated in one pass over the tetrahedra,
+without storing the individual streams. Shapes (before dropping scalar axes): `(nx, ny, nz, 3)` for velocity and
+vorticity, `(nx, ny, nz)` for the divergence, and `(nx, ny, nz, 6)` for the shear, with components xx yy zz xy xz yz.
+Scalar axes of `grid` are dropped unless `squeeze = false`. Keyword `accumulate_type = Float32` halves the memory.
+"""
+velocitySum_grid(grid::GridSpec, est::PS_DTFE; kwargs...)   = weighted_grid(:velocity,   grid, est; kwargs...)
+divergenceSum_grid(grid::GridSpec, est::PS_DTFE; kwargs...) = weighted_grid(:divergence, grid, est; kwargs...)
+shearSum_grid(grid::GridSpec, est::PS_DTFE; kwargs...)      = weighted_grid(:shear,      grid, est; kwargs...)
+vorticitySum_grid(grid::GridSpec, est::PS_DTFE; kwargs...)  = weighted_grid(:vorticity,  grid, est; kwargs...)
+=#

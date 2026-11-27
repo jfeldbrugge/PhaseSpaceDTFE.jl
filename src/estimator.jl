@@ -629,6 +629,24 @@ function weighted_parts(f, p::AbstractVector{<:Real}, est::PS_DTFE, zero_val)
     return ρsum, num
 end
 
+"Σρ and Σρ·v at p (not normalised), so they can be summed over sub-boxes."
+function velocitySum_parts(p::AbstractVector{<:Real}, est::PS_DTFE)
+    isempty(est.velocities) && throw(ArgumentError("the estimator was constructed without velocities"))
+    x, y, z = query_point(est, p)
+    V = est.velocities
+    ρsum, num = 0., zero(SVector{3, Float64})
+    for t in cell_tetrahedra(est.index, x, y, z)
+        λ1, λ2, λ3, in = barycentric(est, t, x, y, z)
+        in || continue
+        ρ = interpolate(est.rho, est, t, λ1, λ2, λ3)
+        ρsum += ρ
+        num  += ρ * SVector(interpolate(@view(V[:, 1]), est, t, λ1, λ2, λ3),
+                            interpolate(@view(V[:, 2]), est, t, λ1, λ2, λ3),
+                            interpolate(@view(V[:, 3]), est, t, λ1, λ2, λ3))
+    end
+    return ρsum, num
+end
+
 
 shear(p, est)     = per_stream(shear_tensor, p, est)
 #velocityShearSq(p, est)   = per_stream(shear_scalar, p, est)
