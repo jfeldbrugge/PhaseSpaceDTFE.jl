@@ -381,7 +381,11 @@ end
             G = fgrid(grid, est)
             @test all(same(flat(G[I]), flat(fpoint(pts[I], est))) for I in eachindex(pts))
         end
-        @test any(isnan, divergenceSum_grid(grid, est))                   # NaN where there is no stream
+        # no stream outside the box of a non-periodic estimator: NaN means, empty per-stream entries
+        outside = (-0.5, ys, zs)
+        nonperiodic = PS_DTFE_nonperiodic(q, x, v, m, box)
+        @test all(isnan, divergenceSum_grid(outside, nonperiodic)) && all(s -> all(isnan, s), velocitySum_grid(outside, nonperiodic))
+        @test all(isempty, divergence_grid(outside, nonperiodic)) && all(V -> size(V) == (0, 3), velocity_grid(outside, nonperiodic))
         # slices
         @test size(velocity_grid((xs, ys, 0.37), est)) == (length(xs), length(ys))
         @test isequal(vorticitySum_grid((0.37, ys, zs), est), vorticitySum_grid((0.37, ys, zs), est; squeeze = false)[1, :, :])
