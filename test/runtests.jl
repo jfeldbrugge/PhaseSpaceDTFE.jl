@@ -189,6 +189,16 @@ end
         @test density_grid([collect(xs), ys, zs], est) ≈ ρg
         @test_throws ArgumentError density_grid(([0.0, 0.1, 0.3], ys, zs), est)
         @test_throws ArgumentError density_grid((xs, ys), est)
+        # grid points on the faces of the box and on the planes of the lattice, where the planes of the grid graze
+        # corners and edges of the tetrahedra: still equal to the point queries, bit for bit
+        kuhn = PS_DTFE_periodic(q, x, m, box; tessellation = :kuhn)
+        for e in (est, kuhn), g in ((1.0, range(0, 1, length = 25), range(0, 1, length = 25)),
+                                    (range(0, 1, length = 13), 0.5L / N, range(-1, 1, length = 49)))
+            a, b, c, _ = P.grid_axes(g)
+            ρf, nf = P.rasterise(g, e; squeeze = false)
+            @test nf == [numberOfStreams([u, v, w], e) for u in a, v in b, w in c]
+            @test ρf == [density([u, v, w], e) for u in a, v in b, w in c]
+        end
         # the integral of the estimator over the box, Σ_t V_t ⟨ρ⟩_t, is the total mass
         M = sum(axes(est.simplices, 1)) do t
             v = est.simplices[t, :]
@@ -312,7 +322,7 @@ end
         zoom = sum(masses) .* W ./ sum(W)
         est = PS_DTFE_periodic(glass, glass .+ 1.3L, zoom, box; tessellation = :delaunay, vertex_density = :lagrangian)
         @test all(density(p, est) ≈ sum(zoom) / L^3 for p in pts)
-        xs, ys, zs = range(0.003, 0.997, length = 9), range(0.002, 0.998, length = 7), range(0.001, 0.999, length = 5)   # off the faces
+        xs, ys, zs = range(0, 1, length = 9), range(0, 1, length = 7), range(0, 1, length = 5)
         @test density_grid((xs, ys, zs), e1) ≈ [density([a, b, c], e1) for a in xs, b in ys, c in zs]
         @test_throws ArgumentError PS_DTFE_periodic(q, x, masses[1:end - 1], box)
         @test_throws ArgumentError PS_DTFE_periodic(q, x, -1.0, box)

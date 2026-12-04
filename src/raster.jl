@@ -51,8 +51,12 @@ gridstep(r) = length(r) > 1 ? step(r) : one(float(eltype(r)))
 "Whether the grid range is usable: a single point or increasing."
 valid_range(r) = length(r) <= 1 || step(r) > 0
 
-"Range of integer periodic shifts k for which [lo, hi] + k L overlaps the grid range r."
-shift_range(lo, hi, r, L) = ceil(Int, (first(r) - hi) / L):floor(Int, (last(r) - lo) / L)
+"""
+Range of integer periodic shifts k for which [lo, hi] + k L overlaps the grid range r, widened by PAD box sizes, so that
+a grid point on the boundary of [lo, hi] + k L is never lost to rounding of the cross-sections (the inside test of
+`raster_visit!` decides).
+"""
+shift_range(lo, hi, r, L) = ceil(Int, (first(r) - hi) / L - PAD):floor(Int, (last(r) - lo) / L + PAD)
 
 """
     section!(px, py, c, z)
@@ -76,6 +80,21 @@ Corners of the cross-section of the tetrahedron with corners `c` and the plane a
         end
     end
     return n
+end
+
+"""
+    project!(px, py, c)
+
+The corners of the tetrahedron `c` projected on the plane, written to `px`, `py`; returns 4. Used in place of the
+cross-section when a plane within `PAD` of the tetrahedron misses it through rounding, as when the plane passes through a
+corner or an edge: `row_extent` of the projection spans the convex hull of the corners, which contains every
+cross-section, and the inside test of `raster_visit!` decides.
+"""
+@inline function project!(px, py, c)
+    @inbounds for a in 1:4
+        px[a], py[a] = c[a][1], c[a][2]
+    end
+    return 4
 end
 
 "Minimum and maximum of v[1:n]."
@@ -155,7 +174,7 @@ function raster_visit!(visit, xs, ys, zs, zr, o, E, B, L, (xv, yv, zv), (xm, ym,
             zp = zv[iz] - sz                                   # plane in the coordinates of the tetrahedron
             dz = sep(zv[iz], zm[iz], o[3])
             n = section!(px, py, c, zp)
-            n == 0 && continue
+            n == 0 && (n = project!(px, py, c))                # plane within PAD of a corner or edge: see `project!`
             ylo, yhi = extent(py, n)
             for ky in shifts(ylo, yhi, ys)
                 sy = ky * L
