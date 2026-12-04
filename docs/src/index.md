@@ -42,14 +42,16 @@ velocity([x, y, z], ps_dtfe)           # one row per stream
 velocitySum([x, y, z], ps_dtfe)        # stream-density weighted mean velocity
 
 xs = range(0, L, length = 257)
-density_field  = density_grid(xs, xs, xs, ps_dtfe)          # array indexed [ix, iy, iz]
-nstreams_field = numberOfStreams_grid(xs, xs, xs, ps_dtfe)
-density_field = density_grid(L/2:L/2, xs, xs, ps_dtfe)[1, :, :]   # a slice: one point along one axis
-G = velocity_grid(xs, xs, xs, ps_dtfe; deformation = true)        # velocity, divergence, shear, vorticity of every stream
+density_field  = density_grid((xs, xs, xs), ps_dtfe)        # array indexed [ix, iy, iz]
+nstreams_field = numberOfStreams_grid((xs, xs, xs), ps_dtfe)
+density_slice  = density_grid((L/2, xs, xs), ps_dtfe)       # a number gives a slice: a (257, 257) matrix
+divergence_field = divergenceSum_grid((xs, xs, xs), ps_dtfe) # density-weighted mean ∇·v over the streams
 
 # large simulations: one sub-box estimator in memory at a time
-density_field = density_grid_sb(xs, xs, xs, coords_q, coords_x, m, sim_box; N_sub = 4, parallel = 2)
+density_field = density_grid_sb((xs, xs, xs), coords_q, coords_x, m, sim_box; N_sub = 4, parallel = 2)
 ```
+
+Every field (`density`, `numberOfStreams`, `velocity`, `divergence`, `shear`, `vorticity`, and the density-weighted means `velocitySum`, `divergenceSum`, `shearSum`, `vorticitySum`) comes in four variants: a point query `f(p, ps_dtfe)`, a grid `f_grid(grid, ps_dtfe)`, and their sub-box counterparts `f_sb(points, ...)` and `f_grid_sb(grid, ...)`, which hold one sub-box estimator in memory at a time.
 
 Start Julia with several threads (`julia -t auto`) to tessellate, rasterise and build sub-boxes in parallel. Please have a look at the [Tutorial](tutorial.md) for more details.
 
@@ -62,9 +64,9 @@ Version 2 is a rewrite of the estimator:
 * **Periodic boundaries.** Every tetrahedron is unwrapped across the box on its own, so particles may travel around the box any number of times.
 * **Non-periodic estimator.** `PS_DTFE(...; periodicity = :nonperiodic)` estimates the fields without periodic boundary conditions.
 * **Point location.** A uniform cell index replaces the bounding volume hierarchy: every tetrahedron is stored once, in Morton order, and listed in exactly the cells it intersects, with its inverse edge matrix precomputed (or recomputed at every query with `compact = true`). Point queries do not allocate.
-* **Grids.** `density_grid`, `numberOfStreams_grid` and `ps_dtfe_grid` evaluate the fields on regular grids by rasterising the tetrahedra, with its own spacing along every axis; a slice is a grid with one point along an axis. Grids equal point queries bit for bit.
-* **Velocities of the streams.** `velocity_grid` stores the velocity and the density of every stream at every grid point, and with `deformation = true` its divergence, shear and vorticity.
-* **Sub-boxes.** For simulations whose tessellation does not fit in memory, `density_grid_sb`, `numberOfStreams_grid_sb` and `velocity_grid_sb` build and rasterise the estimator of one sub-box at a time, or `parallel` at a time, from the particles or from the estimators that `PS_DTFE_subbox` saves.
+* **Velocity deformation.** Besides the density, the number of streams and the velocity, the estimator gives the divergence, shear and vorticity of every stream, and their density-weighted means over the streams.
+* **Grids.** Every field has a grid version (`density_grid`, `velocity_grid`, `vorticitySum_grid`, ...), which rasterises the tetrahedra on a regular grid `(xs, ys, zs)` with its own spacing along every axis. A number in place of a range gives a slice. Grids equal point queries bit for bit.
+* **Sub-boxes.** For simulations whose tessellation does not fit in memory, the sub-box versions of every field (`density_sb` for arrays of points, `density_grid_sb` for grids, and so on) build and evaluate the estimator of one sub-box at a time, or `parallel` at a time, from the particles or from the estimators that `PhaseSpaceDTFE.PS_DTFE_subbox` saves. See [Four variants of every field](@ref) in the tutorial.
 * **Parallel construction.** TetGen tessellates slabs of the box concurrently, and the lattice, the vertex densities, the geometry and the cell index are computed on all threads.
 
 On the 64³ test simulation (`test/data`), compared with version 1:

@@ -151,7 +151,7 @@ struct PS_DTFE_subbox
 end
 
 """
-    PS_DTFE_subbox(coords_q, coords_x, velocities, m, sim_box; N_sub = 2, pad = 5, periodicity = true, dir = "./ps_dtfe", parallel = 1)
+    PS_DTFE_subbox(coords_q, coords_x, velocities, m, sim_box; N_sub = 2, pad = 5, periodicity = :periodic, dir = "./ps_dtfe", parallel = 1)
     PS_DTFE_subbox(coords_q, coords_x, m, sim_box; ...)
 
 Construct the N_sub³ sub-box estimators and save them in `dir` (replacing the estimators of an earlier run, and no other
@@ -343,7 +343,7 @@ end
 # deformation of velocity ----------------------------------------------------------
 
 """
-    foreach_subbox(f, coords_q, coords_x, velocities, m, sim_box; N_sub = 2, pad = 5, periodicity = true, parallel = 1)
+    foreach_subbox(f, coords_q, coords_x, velocities, m, sim_box; N_sub = 2, pad = 5, periodicity = :periodic, parallel = 1)
     foreach_subbox(f, ps_dtfe_sb::PS_DTFE_subbox; parallel = 1)
 
 Call `f(est)` on the estimator of every sub-box, in a fixed order, constructing it (or loading it from disk) and
@@ -396,16 +396,6 @@ function weighted_sb(parts, zero_val, points, args...; kwargs...)
     return num ./ ρsum                               # NaN where no block has a stream
 end
 
-divergence_sb(points, cq, cx, v, m, sb::SimBox; kw...) = perstream_sb(divergence, points, cq, cx, v, m, sb; kw...)
-shear_sb(points, cq, cx, v, m, sb::SimBox; kw...)      = perstream_sb(shear,      points, cq, cx, v, m, sb; kw...)
-#velocityShearSq_sb(points, cq, cx, v, m, sb::SimBox; kw...)    = perstream_sb(shearSq,    points, cq, cx, v, m, sb; kw...)
-vorticity_sb(points, cq, cx, v, m, sb::SimBox; kw...)  = perstream_sb(vorticity,  points, cq, cx, v, m, sb; kw...)
-
-# density-weighted
-divergenceSum_sb(points, cq, cx, v, m, sb::SimBox; kw...) = weighted_sb(divergenceSum_parts, 0.0,                         points, cq, cx, v, m, sb; kw...)
-shearSum_sb(points, cq, cx, v, m, sb::SimBox; kw...)      = weighted_sb(shear_parts,         zero(SMatrix{3,3,Float64}),  points, cq, cx, v, m, sb; kw...)
-#shearSqSum_sb(points, cq, cx, v, m, sb::SimBox; kw...)    = weighted_sb(shearSq_parts,       0.0,                         points, cq, cx, v, m, sb; kw...)
-vorticitySum_sb(points, cq, cx, v, m, sb::SimBox; kw...)  = weighted_sb(vorticity_parts,     zero(SVector{3,Float64}),    points, cq, cx, v, m, sb; kw...)
 
 
 
@@ -606,24 +596,6 @@ function velocity_sb(points::AbstractArray{<:AbstractVector}, args...; kwargs...
     return field
 end
 
-# Σρ and Σρ·v of one estimator, to be summed over sub-boxes (put this next to shear_parts in the estimator file)
-function velocitySum_parts(p::AbstractVector{<:Real}, est::PS_DTFE)
-    isempty(est.velocities) && throw(ArgumentError("the estimator was constructed without velocities"))
-    x, y, z = query_point(est, p)
-    V = est.velocities
-    ρsum, num = 0., zero(SVector{3, Float64})
-    for t in cell_tetrahedra(est.index, x, y, z)
-        λ1, λ2, λ3, in = barycentric(est, t, x, y, z)
-        in || continue
-        ρ = interpolate(est.rho, est, t, λ1, λ2, λ3)
-        ρsum += ρ
-        num  += ρ * SVector(interpolate(@view(V[:, 1]), est, t, λ1, λ2, λ3),
-                            interpolate(@view(V[:, 2]), est, t, λ1, λ2, λ3),
-                            interpolate(@view(V[:, 3]), est, t, λ1, λ2, λ3))
-    end
-    return ρsum, num
-end
-
 const PointArray = AbstractArray{<:AbstractVector}
 
 # scalar fields
@@ -690,7 +662,7 @@ maybe_squeeze(A, sc, squeeze) = squeeze ? squeeze_axes(A, sc) : A
 ## grids from the sub-box estimators
 
 """
-    rasterise_sb(grid, coords_q, coords_x, m, sim_box; N_sub = 2, pad = 5, periodicity = true, threads = true,
+    rasterise_sb(grid, coords_q, coords_x, m, sim_box; N_sub = 2, pad = 5, periodicity = :periodic, threads = true,
                  density_type = Float64, streams_type = Int, parallel = 1, squeeze = true)
     rasterise_sb(grid, ps_dtfe_sb::PS_DTFE_subbox; threads = true, density_type = Float64, streams_type = Int, parallel = 1, squeeze = true)
 
@@ -720,7 +692,7 @@ rasterise_sb(grid::Union{Tuple, AbstractVector}, coords_q::AbstractMatrix, coord
     rasterise_sb(grid, coords_q, coords_x, zeros(0, 3), m, sim_box; kwargs...)
 
 """
-    density_grid_sb(grid, coords_q, coords_x, m, sim_box; N_sub = 2, pad = 5, periodicity = true, threads = true, density_type = Float64, squeeze = true)
+    density_grid_sb(grid, coords_q, coords_x, m, sim_box; N_sub = 2, pad = 5, periodicity = :periodic, threads = true, density_type = Float64, squeeze = true)
     density_grid_sb(grid, ps_dtfe_sb::PS_DTFE_subbox; threads = true, density_type = Float64, squeeze = true)
 
 Density on the regular grid `grid = (xs, ys, zs)`, as an array indexed `[ix, iy, iz]` (scalar axes dropped, see `rasterise_sb`); equal at every grid point to the sum of `density` over the sub-box estimators, but computed by rasterising the tetrahedra of every sub-box. Only the density grid is allocated.
@@ -729,7 +701,7 @@ density_grid_sb(grid::Union{Tuple, AbstractVector}, args...; kwargs...) =
     rasterise_sb(grid, args...; streams_type = nothing, kwargs...)[1]
 
 """
-    numberOfStreams_grid_sb(grid, coords_q, coords_x, m, sim_box; N_sub = 2, pad = 5, periodicity = true, threads = true, streams_type = Int, squeeze = true)
+    numberOfStreams_grid_sb(grid, coords_q, coords_x, m, sim_box; N_sub = 2, pad = 5, periodicity = :periodic, threads = true, streams_type = Int, squeeze = true)
     numberOfStreams_grid_sb(grid, ps_dtfe_sb::PS_DTFE_subbox; threads = true, streams_type = Int, squeeze = true)
 
 Number of streams on the regular grid `grid = (xs, ys, zs)`, as an array indexed `[ix, iy, iz]` (scalar axes dropped, see `rasterise_sb`); equal at every grid point to the sum of `numberOfStreams` over the sub-box estimators. Only the stream grid is allocated.
@@ -795,7 +767,7 @@ function rows_matrix(vs::Vector{<:SVector{3}})
 end
 
 """
-    velocity_grid_sb(grid, coords_q, coords_x, velocities, m, sim_box; N_sub = 2, pad = 5, periodicity = true,
+    velocity_grid_sb(grid, coords_q, coords_x, velocities, m, sim_box; N_sub = 2, pad = 5, periodicity = :periodic,
                      parallel = 1, threads = true, squeeze = true)
     velocity_grid_sb(grid, ps_dtfe_sb::PS_DTFE_subbox; parallel = 1, threads = true, squeeze = true)
 
@@ -839,7 +811,7 @@ end
 
 """
     divergence_grid_sb(grid, ps_dtfe_sb; parallel = 1, threads = true, squeeze = true)
-    divergence_grid_sb(grid, coords_q, coords_x, velocities, m, sim_box; N_sub = 2, pad = 5, periodicity = true, parallel = 1, ...)
+    divergence_grid_sb(grid, coords_q, coords_x, velocities, m, sim_box; N_sub = 2, pad = 5, periodicity = :periodic, parallel = 1, ...)
 
 ∇·v of every stream on the grid `(xs, ys, zs)` from the sub-box estimators: an array with the shape of the grid whose
 entries are the vectors of the streams of all sub-boxes (as `divergence_sb`, up to the order of the streams).
@@ -880,7 +852,7 @@ end
 
 """
     velocitySum_grid_sb(grid, ps_dtfe_sb; parallel = 1, threads = true, squeeze = true)
-    velocitySum_grid_sb(grid, coords_q, coords_x, velocities, m, sim_box; N_sub = 2, pad = 5, periodicity = true, parallel = 1, ...)
+    velocitySum_grid_sb(grid, coords_q, coords_x, velocities, m, sim_box; N_sub = 2, pad = 5, periodicity = :periodic, parallel = 1, ...)
 
 Density-weighted mean velocity of the streams of all sub-boxes on the grid `(xs, ys, zs)`: an array with the shape of the
 grid whose entries are `SVector{3}`, NaN where there is no stream. Scalar axes are dropped unless `squeeze = false`.

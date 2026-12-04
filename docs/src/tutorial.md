@@ -99,7 +99,51 @@ In multistream regions, the `velocity()`-function returns the velocities of the 
 velocitySum([L/2., L/2., L/2.], ps_dtfe)
 ```
 
-The function `inSimplices()` returns the indices of the stored tetrahedra containing a point; `ps_dtfe.simplices[i, :]` are the rows of the particles at their corners.
+The function `PhaseSpaceDTFE.inSimplices()` (not exported) returns the indices of the stored tetrahedra containing a point; `ps_dtfe.simplices[i, :]` are the rows of the particles at their corners.
+
+## Four variants of every field
+
+A point query answers for one point at a time, and the estimator must fit in memory. Two needs push beyond it: a field on a dense grid, and a simulation whose tessellation exceeds the memory of the machine. To meet them, every field comes in four variants, which differ in where the field is evaluated and in how many estimators are held in memory:
+
+| | one estimator in memory | sub-boxes, one estimator at a time |
+|---|---|---|
+| a point, or an array of points | `density(p, ps_dtfe)` | `density_sb(points, ps_dtfe_sb)` |
+| a regular grid | `density_grid(grid, ps_dtfe)` | `density_grid_sb(grid, ps_dtfe_sb)` |
+
+* The **point query** `density(p, ps_dtfe)` finds the tetrahedra that contain the point `p` in the cell index and sums their contributions. It suits scattered points, such as the centres of haloes.
+* The **grid** `density_grid(grid, ps_dtfe)` rasterises the tetrahedra instead of locating every grid point, and returns an array indexed `[ix, iy, iz]` that equals the point queries at the grid points.
+* The **sub-box points** `density_sb(points, ...)` evaluate an array of points in every sub-box estimator in turn, and return an array of the shape of `points`.
+* The **sub-box grid** `density_grid_sb(grid, ...)` rasterises every sub-box estimator in turn into the same grid.
+
+The same pattern holds for all ten fields:
+
+| field | value at a point | entry of a grid |
+|---|---|---|
+| `density` | density, summed over the streams | `Float64` |
+| `numberOfStreams` | number of streams | `Int` |
+| `velocity` | velocity of every stream, an `(n, 3)` matrix | `(n, 3)` matrix |
+| `divergence` | ``\nabla \cdot v`` of every stream | vector of `Float64` |
+| `shear` | traceless shear tensor of every stream | vector of 3×3 matrices |
+| `vorticity` | vorticity ``\omega = \nabla \times v`` of every stream | vector of 3-vectors |
+| `velocitySum` | density-weighted mean velocity over the streams | 3-vector |
+| `divergenceSum` | density-weighted mean ``\nabla \cdot v`` | `Float64` |
+| `shearSum` | density-weighted mean shear tensor | 3×3 matrix |
+| `vorticitySum` | density-weighted mean vorticity | 3-vector |
+
+The per-stream fields list the streams in the order of the tetrahedra, which differs between a point query and a grid; the set of streams agrees. The weighted means are `NaN` where no stream passes.
+
+A grid `grid = (xs, ys, zs)` holds one entry per axis: a range, an evenly spaced vector, or a number. A number fixes the coordinate, which gives a slice, and drops its axis from the result unless we pass `squeeze = false`. With three numbers the grid reduces to a single point, so all four variants meet:
+
+```@example tutorial1
+p = [L/2, L/2, L/2]
+divergence(p, ps_dtfe), divergence_grid((L/2, L/2, L/2), ps_dtfe)[]
+```
+
+```@example tutorial1
+vorticitySum(p, ps_dtfe), vorticitySum_grid((L/2, L/2, L/2), ps_dtfe)[]
+```
+
+The sub-box variants take, after the points or the grid, either the estimators that `PhaseSpaceDTFE.PS_DTFE_subbox` saved to disk, `(ps_dtfe_sb,)`, or the particles themselves, `(coords_q, coords_x, vels, m, sim_box)`, from which they build the sub-box estimators on the fly. `density` and `numberOfStreams` need no velocities, so for these two the particle form also reads `(coords_q, coords_x, m, sim_box)`. The section on sub-boxes below shows both.
 
 ## Fields on a grid
 
@@ -107,23 +151,22 @@ Grids give fields most efficiently: `density_grid()` and `numberOfStreams_grid()
 
 ```@example tutorial1
 Range = -10:0.5:100.
-density_field = density_grid(Range, Range, Range, ps_dtfe)
+density_field = density_grid((Range, Range, Range), ps_dtfe)
 Plots.heatmap(Range, Range, log10.(density_field[length(Range) ÷ 2, :, :]), aspect_ratio=:equal, xlims=(-10, L), ylims=(-10, L), c=:lighttemperaturemap, xlabel="[Mpc]", ylabel="[Mpc]")
 ```
 
 ```@example tutorial1
-nstreams_field = numberOfStreams_grid(Range, Range, Range, ps_dtfe)
+nstreams_field = numberOfStreams_grid((Range, Range, Range), ps_dtfe)
 Plots.heatmap(Range, Range, nstreams_field[length(Range) ÷ 2, :, :], aspect_ratio=:equal, xlims=(-10, L), ylims=(-10, L), clim=(1, 7), c=:lighttemperaturemap, xlabel="[Mpc]", ylabel="[Mpc]")
 ```
 
-Every axis of a grid is its own range, with its own spacing, extent and number of points; within an axis the spacing is uniform. A slice is a grid with a single point along one axis, in any orientation, and costs about as much as the tetrahedra that cross it:
+Every axis of a grid has its own spacing, extent and number of points; within an axis the spacing is uniform. A number in place of a range gives a slice, in any orientation, which costs about as much as the tetrahedra that cross it:
 
 ```@example tutorial1
 Range = 0:0.2:100.
-s = L/2:L/2
-slice_x = density_grid(s, Range, Range, ps_dtfe)[1, :, :]
-slice_y = density_grid(Range, s, Range, ps_dtfe)[:, 1, :]
-slice_z = density_grid(Range, Range, s, ps_dtfe)[:, :, 1]
+slice_x = density_grid((L/2, Range, Range), ps_dtfe)                    # a (501, 501) matrix
+slice_y = density_grid((Range, L/2, Range), ps_dtfe)
+slice_z = density_grid((Range, Range, L/2), ps_dtfe)
 Plots.plot(
     Plots.heatmap(Range, Range, log10.(slice_x), aspect_ratio=:equal, c=:lighttemperaturemap, xlims=(0, L), ylims=(0, L), title="x = L/2", xlabel="[Mpc]", ylabel="[Mpc]"),
     Plots.heatmap(Range, Range, log10.(slice_y), aspect_ratio=:equal, c=:lighttemperaturemap, xlims=(0, L), ylims=(0, L), title="y = L/2", xlabel="[Mpc]", ylabel="[Mpc]"),
@@ -131,59 +174,69 @@ Plots.plot(
     layout = (1, 3), size = (1500, 450))
 ```
 
-A slab with a different spacing along each axis gives, for example, the mean density through a 20 Mpc thick layer:
+A range with one point, such as `L/2:L/2`, keeps its axis, as does `squeeze = false`. A slab with a different spacing along each axis gives, for example, the mean density through a 20 Mpc thick layer:
 
 ```@example tutorial1
 xs, ys, zs = 0:0.2:100., 0:0.4:100., 40:1.:60.
-slab = density_grid(xs, ys, zs, ps_dtfe)                                  # array of size (501, 251, 21)
+slab = density_grid((xs, ys, zs), ps_dtfe)                                # array of size (501, 251, 21)
 slab_mean = dropdims(sum(slab; dims = 3); dims = 3) ./ length(zs)
 Plots.heatmap(ys, xs, log10.(slab_mean), aspect_ratio=:equal, xlims=(0, L), ylims=(0, L), c=:lighttemperaturemap, xlabel="y [Mpc]", ylabel="x [Mpc]", title="mean density for 40 < z < 60 Mpc")
 ```
 
 The threads split the z-planes of a grid; start Julia with `julia -t auto` to use them. Grid values are point samples of the estimator. Near caustics, where the density concentrates in thin multistream regions, the grid integral of the density converges to the total mass only as the grid refines; the integral of the estimator itself equals the total mass exactly.
 
+The velocity fields follow the same pattern. `velocity_grid` gives the `(n, 3)` matrix of the stream velocities at every grid point, and `velocitySum_grid` the density-weighted mean, a 3-vector:
+
+```@example tutorial1
+V = velocity_grid((L/2, Range, Range), ps_dtfe)
+nmax, I = findmax(size.(V, 1))
+nmax, V[I], velocitySum_grid((L/2, Range, Range), ps_dtfe)[I]
+```
+
 ## Large simulations: sub-boxes
 
-A simulation with 512³ or 1024³ particles has a tessellation too large to keep in memory. The sub-box routines cut the box into `N_sub`³ sub-boxes, build the estimator of one sub-box at a time, rasterise it into the grid and release it. Every sub-box takes its particles with a frame of `pad` lattice spacings (default 5) and their periodic images, and keeps the tetrahedra whose centroid lies in its core. With `parallel = k` the routines build k sub-box estimators concurrently, at k times the memory of one; the grids do not depend on k.
+A simulation with 512³ or 1024³ particles has a tessellation too large to keep in memory. The sub-box routines cut the box into `N_sub`³ sub-boxes, build the estimator of one sub-box at a time, evaluate it and release it. Every sub-box takes its particles with a frame of `pad` lattice spacings (default 5) and their periodic images, and keeps the tetrahedra whose centroid lies in its core. With `parallel = k` the routines build k sub-box estimators concurrently, at k times the memory of one; the results do not depend on k.
 
-`PS_DTFE_subbox` builds the estimators once and saves them to a directory, from which the grid routines read them back:
+`PhaseSpaceDTFE.PS_DTFE_subbox` builds the estimators once and saves them to a directory, from which the sub-box routines read them back:
 
 ```@example tutorial1
 N_sub, parallel = 2, 2
-ps_dtfe_sb = PS_DTFE_subbox(coords_q, coords_x, vels, m, sim_box; N_sub, parallel, dir = mktempdir())
+ps_dtfe_sb = PhaseSpaceDTFE.PS_DTFE_subbox(coords_q, coords_x, vels, m, sim_box; N_sub, parallel, dir = mktempdir())
 nothing
 ```
 
-The sub-box versions of the grid routines take the same grids. A slice:
+The sub-box grids take the same grids as the grids of a single estimator. A slice:
 
 ```@example tutorial1
 Range = 0:0.2:100.
-density_field = density_grid_sb(L/2:L/2, Range, Range, ps_dtfe_sb; parallel)[1, :, :]
+density_field = density_grid_sb((L/2, Range, Range), ps_dtfe_sb; parallel)
 Plots.heatmap(Range, Range, log10.(density_field), aspect_ratio=:equal, xlims=(0, L), ylims=(0, L), c=:lighttemperaturemap, xlabel="[Mpc]", ylabel="[Mpc]")
 ```
 
 ```@example tutorial1
-number_field = numberOfStreams_grid_sb(L/2:L/2, Range, Range, ps_dtfe_sb; parallel)[1, :, :]
+number_field = numberOfStreams_grid_sb((L/2, Range, Range), ps_dtfe_sb; parallel)
 Plots.heatmap(Range, Range, number_field, aspect_ratio=:equal, xlims=(0, L), ylims=(0, L), clim=(1, 7), c=:lighttemperaturemap, xlabel="[Mpc]", ylabel="[Mpc]")
 ```
 
-The grid equals the point queries of the sub-box estimators, summed over the sub-boxes:
+The sub-box points evaluate any array of points, here a coarse slice. They equal the sub-box grid at the same points:
 
 ```@example tutorial1
 Range_check = 0:2.:100.
 points = [[L/2, y, z] for y in Range_check, z in Range_check]
-density_points = zeros(size(points))
-PhaseSpaceDTFE.foreach_subbox(ps_dtfe_sb; parallel) do est
-    density_points .+= density.(points, Ref(est))
-end
-density_grid_sb(L/2:L/2, Range_check, Range_check, ps_dtfe_sb; parallel)[1, :, :] ≈ density_points
+density_sb(points, ps_dtfe_sb; parallel) ≈ density_grid_sb((L/2, Range_check, Range_check), ps_dtfe_sb; parallel)
 ```
 
-`rasterise_sb` returns the density and the number of streams together. `Float32` densities and `UInt16` stream counts take 6 instead of 16 bytes per grid point:
+At the centre of the box the sub-boxes reproduce the estimator of the whole box:
+
+```@example tutorial1
+density_sb([p], ps_dtfe_sb)[1], density(p, ps_dtfe)
+```
+
+`PhaseSpaceDTFE.rasterise_sb` returns the density and the number of streams together. `Float32` densities and `UInt16` stream counts take 6 instead of 16 bytes per grid point:
 
 ```@example tutorial1
 Range = -10:1.:100.
-density_field, number_field = rasterise_sb(Range, Range, Range, ps_dtfe_sb; parallel, density_type = Float32, streams_type = UInt16)
+density_field, number_field = PhaseSpaceDTFE.rasterise_sb((Range, Range, Range), ps_dtfe_sb; parallel, density_type = Float32, streams_type = UInt16)
 Plots.heatmap(Range, Range, log10.(density_field[length(Range) ÷ 2, :, :]), aspect_ratio=:equal, xlims=(-10, L), ylims=(-10, L), c=:lighttemperaturemap, xlabel="[Mpc]", ylabel="[Mpc]")
 ```
 
@@ -195,7 +248,7 @@ GLMakie.activate!()
 
 Range3D = range(0, L, length = 257)[1:end-1]                         # the periodic cell [0, L)³
 ρ̄ = m * Ni^3 / L^3
-δlog = log10.(density_grid_sb(Range3D, Range3D, Range3D, ps_dtfe_sb; parallel, density_type = Float32) ./ ρ̄)
+δlog = log10.(density_grid_sb((Range3D, Range3D, Range3D), ps_dtfe_sb; parallel, density_type = Float32) ./ ρ̄)
 vmin, vmax = quantile(vec(maximum(δlog; dims = 3)), (0.02, 0.998))
 extent = (first(Range3D), last(Range3D))
 
@@ -212,31 +265,21 @@ display(GLMakie.Screen(), fig)                                        # an inter
 
 ## Velocities of the streams
 
-`velocity_grid_sb` (and `velocity_grid` for a single estimator) gives the velocity and the density of every stream at every grid point. With `deformation = true` it also stores the divergence, the shear tensor and the vorticity of every stream, from the velocity gradient of its tetrahedron:
+`velocity_grid_sb` gives the velocity of every stream at every grid point, from the streams of all sub-boxes, as an `(n, 3)` matrix with one row per stream:
 
 ```@example tutorial1
-Range = 0:1.:100.
-G = velocity_grid_sb(Range, Range, Range, ps_dtfe_sb; parallel, velocity_type = Float32, deformation = true)
-nothing
+Range = 0:0.5:100.
+slice = (L/2, Range, Range)
+V = velocity_grid_sb(slice, ps_dtfe_sb; parallel)
+nmax, I = findmax(size.(V, 1))
+nmax, V[I]
 ```
 
-At the grid point with the most streams, `G[ix, iy, iz]` gives the velocity of every stream, one row per stream:
+`velocitySum_grid_sb` gives the density-weighted mean velocity, the grid counterpart of `velocitySum`. The spread of the x-velocity between the streams follows from the matrices, and vanishes in single-stream regions:
 
 ```@example tutorial1
-ix, iy, iz = Tuple(argmax(G.nstreams))
-G.nstreams[ix, iy, iz], G[ix, iy, iz]
-```
-
-```@example tutorial1
-stream_density(G, ix, iy, iz), stream_divergence(G, ix, iy, iz)
-```
-
-The stream-density weighted mean of the x-velocity in a slice, as `velocitySum`, and the spread of the x-velocity between the streams, which vanishes in single-stream regions:
-
-```@example tutorial1
-ix = length(Range) ÷ 2
-vx_mean = [(ρ = stream_density(G, ix, iy, iz); isempty(ρ) ? NaN : sum(ρ .* G[ix, iy, iz][:, 1]) / sum(ρ)) for iy in eachindex(Range), iz in eachindex(Range)]
-vx_spread = [(V = G[ix, iy, iz]; isempty(V) ? NaN : maximum(V[:, 1]) - minimum(V[:, 1])) for iy in eachindex(Range), iz in eachindex(Range)]
+vx_mean = getindex.(velocitySum_grid_sb(slice, ps_dtfe_sb; parallel), 1)
+vx_spread = [isempty(M) ? NaN : maximum(M[:, 1]) - minimum(M[:, 1]) for M in V]
 Plots.plot(
     Plots.heatmap(Range, Range, vx_mean, aspect_ratio=:equal, xlims=(0, L), ylims=(0, L), c=:lighttemperaturemap, xlabel="[Mpc]", ylabel="[Mpc]", title="mean vx [km/s]"),
     Plots.heatmap(Range, Range, vx_spread, aspect_ratio=:equal, xlims=(0, L), ylims=(0, L), c=:lighttemperaturemap, xlabel="[Mpc]", ylabel="[Mpc]", title="spread of vx between streams [km/s]");
@@ -245,15 +288,18 @@ Plots.plot(
 
 ## Velocity deformation
 
-`stream_average(G, field)` gives the density-weighted mean over the streams of `:velocity`, `:divergence`, `:shear` (the components xx, yy, zz, xy, xz and yz) or `:vorticity`, the grid counterparts of `velocitySum`, `divergenceSum`, `shearSum` and `vorticitySum`:
+The velocity gradient of every stream is constant within its tetrahedron. Its divergence, shear and vorticity come per stream (`divergence_grid_sb`, `shear_grid_sb`, `vorticity_grid_sb`) or as density-weighted means over the streams (`divergenceSum_grid_sb`, `shearSum_grid_sb`, `vorticitySum_grid_sb`). At the grid point with the most streams:
 
 ```@example tutorial1
-divergence_field = stream_average(G, :divergence)[ix, :, :]
-vorticity_field  = stream_average(G, :vorticity)[ix, :, :, :]
-shear_field      = stream_average(G, :shear)[ix, :, :, :]
-vorticity_norm   = sqrt.(sum(abs2, vorticity_field; dims = 3))[:, :, 1]
-shear_norm       = sqrt.(shear_field[:, :, 1].^2 .+ shear_field[:, :, 2].^2 .+ shear_field[:, :, 3].^2 .+
-                         2 .* (shear_field[:, :, 4].^2 .+ shear_field[:, :, 5].^2 .+ shear_field[:, :, 6].^2))
+divergence_grid_sb(slice, ps_dtfe_sb; parallel)[I]
+```
+
+The means in the slice, with the norms ``|\omega|`` and ``|\sigma| = (\sigma_{ij}\sigma_{ij})^{1/2}``:
+
+```@example tutorial1
+divergence_field = divergenceSum_grid_sb(slice, ps_dtfe_sb; parallel)
+vorticity_norm   = sqrt.(sum.(abs2, vorticitySum_grid_sb(slice, ps_dtfe_sb; parallel)))
+shear_norm       = sqrt.(sum.(abs2, shearSum_grid_sb(slice, ps_dtfe_sb; parallel)))
 Plots.plot(
     Plots.heatmap(Range, Range, divergence_field, aspect_ratio=:equal, xlims=(0, L), ylims=(0, L), c=:lighttemperaturemap, xlabel="[Mpc]", ylabel="[Mpc]", title="mean ∇·v"),
     Plots.heatmap(Range, Range, log10.(vorticity_norm), aspect_ratio=:equal, xlims=(0, L), ylims=(0, L), c=:lighttemperaturemap, xlabel="[Mpc]", ylabel="[Mpc]", title="log10 |mean ω|"),
@@ -264,26 +310,23 @@ Plots.plot(
 Vorticity arises through shell crossing, so for a continuous flow it vanishes in single-stream regions. The estimator interpolates the particle velocities linearly, so its single-stream vorticity reflects the discreteness of the particles. The typical (median) vorticity in single- and multistream regions of the slice:
 
 ```@example tutorial1
-single = G.nstreams[ix, :, :] .== 1
+single = numberOfStreams_grid_sb(slice, ps_dtfe_sb; parallel) .== 1
 median(filter(isfinite, vorticity_norm[single])), median(filter(isfinite, vorticity_norm[.!single]))
 ```
 
 ## Sub-boxes on the fly
 
-Without saving the estimators, the grid routines build the sub-boxes from the particles, `parallel` at a time, rasterise them and release them in turn. The grid does not depend on `parallel`, only the time and the memory do:
+Without saving the estimators, the sub-box routines build the sub-boxes from the particles, `parallel` at a time, evaluate them and release them in turn. The grid does not depend on `parallel`, only the time and the memory do:
 
 ```@example tutorial1
 Range = -10:1.:100.
-density_one = density_grid_sb(Range, Range, Range, coords_q, coords_x, m, sim_box; N_sub, parallel = 1)
-density_field = density_grid_sb(Range, Range, Range, coords_q, coords_x, m, sim_box; N_sub, parallel)
+grid = (Range, Range, Range)
+density_one = density_grid_sb(grid, coords_q, coords_x, m, sim_box; N_sub, parallel = 1)
+density_field = density_grid_sb(grid, coords_q, coords_x, m, sim_box; N_sub, parallel)
 density_field == density_one
 ```
 
-For the Kuhn split, `ps_dtfe_grid()` computes the density and the number of streams on a grid directly from the particles, with the tetrahedra generated on the fly from the lattice; it needs only the particles, their densities and the grid:
-
-```julia
-density_field, nstreams_field = ps_dtfe_grid(coords_q, coords_x, m, sim_box, Range, Range, Range)   # tessellation = :kuhn by default
-```
+The velocity fields take the velocities as well, `velocitySum_grid_sb(grid, coords_q, coords_x, vels, m, sim_box; N_sub, parallel)`, and so do the sub-box points. The sub-box routines on the fly replace the function `ps_dtfe_grid` of earlier development versions, which rasterised the Kuhn split directly from the particles.
 
 ## Options
 
@@ -301,7 +344,7 @@ density_field, nstreams_field = ps_dtfe_grid(coords_q, coords_x, m, sim_box, Ran
 
 ```@example tutorial1
 kuhn = PS_DTFE(coords_q, coords_x, vels, m, sim_box; tessellation = :kuhn)
-density_field = density_grid(L/2:L/2, 0:0.2:100., 0:0.2:100., kuhn)[1, :, :]
+density_field = density_grid((L/2, 0:0.2:100., 0:0.2:100.), kuhn)
 Plots.heatmap(0:0.2:100., 0:0.2:100., log10.(density_field), aspect_ratio=:equal, xlims=(0, L), ylims=(0, L), c=:lighttemperaturemap, xlabel="[Mpc]", ylabel="[Mpc]")
 ```
 
@@ -312,4 +355,10 @@ With `periodicity = :nonperiodic` (or `PS_DTFE_nonperiodic`), the estimator uses
 ```@example tutorial1
 nonperiodic = PS_DTFE(coords_q, coords_x, vels, m, sim_box; periodicity = :nonperiodic)
 density([L/2., L/2., L/2.], nonperiodic), density([L/2., L/2., L/2.], ps_dtfe)
+```
+
+The sub-box routines take the same keyword when they build the sub-boxes from the particles, `periodicity = :periodic` (default) or `:nonperiodic`:
+
+```@example tutorial1
+density_sb([p], coords_q, coords_x, m, sim_box; N_sub, periodicity = :nonperiodic)[1]
 ```
