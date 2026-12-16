@@ -25,8 +25,8 @@ This code accompanies the publication [Phase-Space Delaunay Tessellation Field E
   title = {PhaseSpaceDTFE.jl -- Julia implementation of the Phase-Space Delaunay Tessellation Field Estimator},
   year = {2025},
   month = {aug},
-  doi = {10.5281/zenodo.16637561},
-  url = {http://dx.doi.org/10.5281/zenodo.16637561}
+  doi = {10.5281/zenodo.16637560},
+  url = {https://doi.org/10.5281/zenodo.16637560}
 }
 ```
 
