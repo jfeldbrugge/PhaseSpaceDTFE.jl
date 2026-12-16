@@ -3,6 +3,7 @@
 [![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://jfeldbrugge.github.io/PhaseSpaceDTFE.jl/dev/)
 [![Build Status](https://github.com/jfeldbrugge/PhaseSpaceDTFE.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/jfeldbrugge/PhaseSpaceDTFE.jl/actions/workflows/CI.yml?query=branch%3Amain)
 [![codecov](https://codecov.io/github/jfeldbrugge/PhaseSpaceDTFE.jl/graph/badge.svg?token=QpOFnAiPby)](https://codecov.io/github/jfeldbrugge/PhaseSpaceDTFE.jl)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.16637560.svg)](https://doi.org/10.5281/zenodo.16637560)
 
 
 <figure>
