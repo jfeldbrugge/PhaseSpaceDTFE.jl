@@ -25,26 +25,3 @@ module PhaseSpaceDTFE
             shear_grid_sb, shearSum_grid_sb, vorticity_grid_sb, vorticitySum_grid_sb
 
 end
-
-#=
-# non-subbox
-
-[density(p, ps_dtfe) for p in ....]
-
-density_grid((xs, ys, zs), ps_dtfe)
-
-
-
-
-
-# subbox
-
-density_sb(coords, ps_dtfe)   # from disk
-
-   # density_sb(coords, coords_q, coords_x, v_x)   # on-the-fly
-
-
-density_grid_sb((xs, ys, zs), ps_dtfe)
-
-    # density_grid_sb((xs, ys, zs),  coords_q, coords_x, v_x)
-=#

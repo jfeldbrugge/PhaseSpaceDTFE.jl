@@ -239,8 +239,6 @@ function PS_DTFE_nonperiodic(coords_q::AbstractMatrix, coords_x::AbstractMatrix,
         throw(ArgumentError("velocities must have the same size as coords_x"))
     size(coords_q) == size(coords_x) || throw(ArgumentError("coords_q and coords_x must have the same size"))
     
-    #coords_q = unwrap_x(coords_q, sim_box)
-    #coords_x = unwrap_x(coords_x, sim_box)
 
     q = Matrix{Float64}(coords_q)
     x = Matrix{Float64}(coords_x)
@@ -273,21 +271,12 @@ function PS_DTFE_nonperiodic(coords_q::AbstractMatrix, coords_x::AbstractMatrix,
         tets, VL = core_filter(q, tets, VL, core)
     end
 
-    #=
-    h = L / cbrt(size(coords_q, 1))
-    q = Matrix{Float64}(coords_q)
-    longest(t) = maximum(abs(q[tets[t, a], d] - q[tets[t, b], d]) for a in 1:3 for b in a+1:4 for d in 1:3)
-    nlong = count(t -> longest(t) > 3h, 1:size(tets, 1))
-    @show nlong
-    =#
 
     return assemble(L, sim_box.Ni, :delaunay, rho, x, velocities, tets, G, :none; compact)
 end
 
 PS_DTFE_nonperiodic(coords_q::AbstractMatrix, coords_x::AbstractMatrix, m, sim_box::SimBox; kwargs...) =
     PS_DTFE_nonperiodic(coords_q, coords_x, zeros(0, 3), m, sim_box; kwargs...)
-
-
 
 
 """
@@ -319,29 +308,12 @@ function PS_DTFE_periodic(coords_q::AbstractMatrix, coords_x::AbstractMatrix, ve
     tets, VL = tessellate(coords_q, sim_box, tessellation; pad, jitter, slabs)
     rho = vertex_densities_periodic(x, tets, VL, m, L, vertex_density)
 
-    #=
-    q = Matrix{Float64}(coords_q)
-    h = L / cbrt(size(q, 1))
-    tets, VL = tessellate(coords_q, sim_box, tessellation; pad, jitter)
-
-    function longest_edge(q, v, L)
-        E = tet_edges(q, v[1], v[2], v[3], v[4], L)      # edges 1→2, 1→3, 1→4
-        e = (E[:, 1], E[:, 2], E[:, 3], E[:, 2] - E[:, 1], E[:, 3] - E[:, 1], E[:, 3] - E[:, 2])
-        return maximum(maximum(abs, ek) for ek in e)
-    end
-
-    lmax = [longest_edge(q, (tets[t, 1], tets[t, 2], tets[t, 3], tets[t, 4]), L) for t in axes(tets, 1)]
-    @show count(>(3h), lmax) length(lmax) maximum(lmax) / h
-    =#
 
     return assemble(L, sim_box.Ni, tessellation, rho, x, velocities, tets, G, :all; compact)
 end
 
 PS_DTFE_periodic(coords_q::AbstractMatrix, coords_x::AbstractMatrix, m, sim_box::SimBox; kwargs...) =
     PS_DTFE_periodic(coords_q, coords_x, zeros(0, 3), m, sim_box; kwargs...)
-
-
-
 
 
 function PS_DTFE_wrapped(coords_q::AbstractMatrix, coords_x::AbstractMatrix, velocities::AbstractMatrix, m, sim_box::SimBox;
@@ -351,8 +323,6 @@ function PS_DTFE_wrapped(coords_q::AbstractMatrix, coords_x::AbstractMatrix, vel
         throw(ArgumentError("velocities must have the same size as coords_x"))
     size(coords_q) == size(coords_x) || throw(ArgumentError("coords_q and coords_x must have the same size"))
     
-    #coords_q = unwrap_x(coords_q, sim_box)
-    #coords_x = unwrap_x(coords_x, sim_box)
 
     q = Matrix{Float64}(coords_q)
     x = Matrix{Float64}(coords_x)
@@ -385,13 +355,6 @@ function PS_DTFE_wrapped(coords_q::AbstractMatrix, coords_x::AbstractMatrix, vel
         tets, VL = core_filter(q, tets, VL, core)
     end
 
-    #=
-    h = L / cbrt(size(coords_q, 1))
-    q = Matrix{Float64}(coords_q)
-    longest(t) = maximum(abs(q[tets[t, a], d] - q[tets[t, b], d]) for a in 1:3 for b in a+1:4 for d in 1:3)
-    nlong = count(t -> longest(t) > 3h, 1:size(tets, 1))
-    @show nlong
-    =#
 
     return assemble(L, sim_box.Ni, :delaunay, rho, x, velocities, tets, G, :modulo; compact)
 end
@@ -649,13 +612,10 @@ end
 
 
 shear(p, est)     = per_stream(shear_tensor, p, est)
-#velocityShearSq(p, est)   = per_stream(shear_scalar, p, est)
 vorticity(p, est) = per_stream(vorticity_vector, p, est) 
 
 shear_parts(p, est) = weighted_parts(shear_tensor, p, est, zero(SMatrix{3, 3, Float64}))
-#shearSq_parts(p, est)   = weighted_parts(shear_scalar, p, est, 0.0)
 vorticity_parts(p, est) = weighted_parts(vorticity_vector, p, est, zero(SVector{3, Float64}))
 
 shearSum(p, est)    = ((ρ, n) = shear_parts(p, est); n / ρ)  
-#shearSqSum(p, est)   = ((ρ, n) = shearSq_parts(p, est); n / ρ)
 vorticitySum(p, est) = ((ρ, n) = vorticity_parts(p, est); n / ρ)
